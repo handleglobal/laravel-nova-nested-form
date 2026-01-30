@@ -22,6 +22,7 @@
           :key="child.id || child.key"
           :class="{ 'overflow-hidden': field.panel && !index, blah: true }"
           v-bind:style="getStyle(childIndex)"
+          :ref="`card-${childIndex}`"
         >
           <nested-form-header
             :child="child"
@@ -260,11 +261,123 @@ export default {
         this.setAllAttributeWatchers();
       }
     },
+
+    /**
+     * Handle scrolling to the card containing validation errors.
+     */
+    handleErrorScrolling() {
+      const cardIndex = this.findCardIndexWithError();
+
+      if (cardIndex !== -1 && this.field.children && this.field.children[cardIndex]) {
+        const wasAlreadyOpen = this.field.children[cardIndex].opened;
+        this.field.children[cardIndex].opened = true;
+
+        // Wait longer if card was closed to allow for animation
+        const waitTime = wasAlreadyOpen ? 100 : 350;
+
+        this.$nextTick(() => {
+          setTimeout(() => {
+            const cardRef = this.$refs[`card-${cardIndex}`];
+            const cardElement = Array.isArray(cardRef) ? cardRef[0] : cardRef;
+
+            let targetElement = null;
+            if (cardElement && cardElement.$el) {
+              targetElement = cardElement.$el;
+            } else if (cardElement) {
+              targetElement = cardElement;
+            }
+
+            if (targetElement) {
+              const errorField = targetElement.querySelector('.form-control-bordered-error') ||
+                                 targetElement.querySelector('.help-text-error');
+
+              const scrollTarget = errorField ? errorField.closest('.space-y-1, .space-y-2') || errorField : targetElement;
+
+              const rect = scrollTarget.getBoundingClientRect();
+              const absoluteTop = rect.top + window.pageYOffset;
+
+              const offset = 150;
+              window.scrollTo({
+                top: absoluteTop - offset,
+                behavior: 'smooth'
+              });
+            }
+          }, waitTime);
+        });
+      }
+    },
+
+    /**
+     * Find the index of the card that contains a field with an error
+     */
+    findCardIndexWithError() {
+      if (!this.errors || !this.errors.errors || !this.field.children) {
+        return -1;
+      }
+      const errorKeys = Object.keys(this.errors.errors);
+
+      for (let i = 0; i < this.field.children.length; i++) {
+        const hasError = errorKeys.some(key => {
+          const matchesBracket = key.startsWith(`${this.field.attribute}[${i}]`);
+          const matchesDot = key.startsWith(`${this.field.attribute}.${i}.`);
+          return matchesBracket || matchesDot;
+        });
+        if (hasError) {
+          return i;
+        }
+      }
+      return -1;
+    },
+
+    /**
+     * Update validation keys to match Laravel's error format.
+     */
+    updateValidationKeys() {
+      if (this.field.children) {
+        this.field.children.forEach((child, childIndex) => {
+          child.fields.forEach((field) => {
+            // Store the original attribute on first access
+            if (!field.hasOwnProperty('_originalAttribute')) {
+              // Extract the base attribute name (remove any nested form prefix)
+              const attrMatch = field.attribute.match(/\[\d+\]\[([^\]]+)\]$/);
+              field._originalAttribute = attrMatch ? attrMatch[1] : field.attribute;
+            }
+
+            const fullKey = `${this.field.attribute}[${childIndex}][${field._originalAttribute}]`;
+
+            // Set validation key - this is what Nova's HandlesValidationErrors uses
+            field.validationKey = fullKey;
+
+            // Also set the attribute to the full key to ensure it matches error keys
+            // Store the original to preserve it
+            if (!field._storedAttribute) {
+              field._storedAttribute = field.attribute;
+            }
+            field.attribute = fullKey;
+          });
+        });
+      }
+    },
   },
 
   watch: {
     "field.children"() {
       this.setConditions();
+      this.updateValidationKeys();
+    },
+    errors: {
+      handler(newErrors) {
+        if (newErrors && Object.keys(newErrors.errors).length > 0) {
+          // Force update validation keys when errors are received
+          this.updateValidationKeys();
+
+          this.$nextTick(() => {
+            this.handleErrorScrolling();
+          });
+        }
+      },
+      deep: true,
+      immediate: true,
     },
   },
 
@@ -273,14 +386,8 @@ export default {
       this.setConditions();
     }
 
-    // Mutate the validation key to fix error not showing bug
-    if (this.field.children) {
-      this.field.children.forEach((child) => {
-        child.fields.forEach((field) => {
-          field.validationKey = field.attribute;
-        });
-      });
-    }
+    // Update validation keys to match Laravel's error format
+    this.updateValidationKeys();
   },
 
   beforeUnmount() {
