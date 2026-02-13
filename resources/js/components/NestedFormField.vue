@@ -22,23 +22,13 @@
           :key="child.id || child.key"
           :class="{ 'overflow-hidden': field.panel && !index, blah: true }"
           v-bind:style="getStyle(childIndex)"
+          :ref="`card-${childIndex}`"
         >
-          <div class="flex gap-1 items-center w-full">
-            <nested-form-header
-              :child="child"
-              :field="field"
-              class="grow"
-              :style="{ width: '97%' }"
-            />
-            <div class="cursor-pointer" @click="child.opened = !child.opened">
-              <div class="opener p-1">
-                <Icon
-                  class="cursor-pointer"
-                  :type="child.opened ? 'chevron-up' : 'chevron-down'"
-                />
-              </div>
-            </div>
-          </div>
+          <nested-form-header
+            :child="child"
+            :field="field"
+            class="w-full"
+          />
 
           <component
             :is="getComponentName(childField)"
@@ -82,7 +72,8 @@
 </template>
 
 <script>
-import { FormField, HandlesValidationErrors } from "laravel-nova";
+import {FormField, HandlesValidationErrors} from "laravel-nova";
+import {reactive} from "vue";
 import NestedFormAdd from "./NestedFormAdd";
 import NestedFormHeader from "./NestedFormHeader";
 
@@ -94,13 +85,15 @@ export default {
     NestedFormHeader,
   },
 
+  emits: ["file-deleted"],
+
   props: {
     resourceName: {
       type: String,
       required: true,
     },
     resourceId: {
-      type: String | Number,
+      type: [String, Number],
       required: true,
     },
     field: {
@@ -109,7 +102,7 @@ export default {
     },
     conditions: {
       type: Object,
-      default: () => ({}),
+      default: () => reactive({}),
     },
     index: {
       type: Number,
@@ -119,6 +112,19 @@ export default {
       type: Number,
     },
   },
+
+  data() {
+    return {
+      localConditions: reactive({}),
+    };
+  },
+
+  computed: {
+    activeConditions() {
+      return { ...this.conditions, ...this.localConditions };
+    },
+  },
+
   methods: {
     getStyle(index) {
       return index ? { borderRadius: 0 } : {};
@@ -186,9 +192,9 @@ export default {
         } = this.field.displayIf[i];
 
         if (attribute) {
-          const values = Object.keys(this.conditions)
+          const values = Object.keys(this.activeConditions)
             .filter((key) => key.match(`^${attribute}$`))
-            .map((key) => this.conditions[key]);
+            .map((key) => this.activeConditions[key]);
 
           if (typeof is !== "undefined") {
             shouldDisplay.push(values.every((v) => v === is));
@@ -223,38 +229,22 @@ export default {
 
       return shouldDisplay.every((should) => should);
     },
+
     /**
-     * Get all the fields of the instance.
+     * Set up watchers for displayIf conditions using Nova's event bus.
      */
-    setAllAttributeWatchers(instance) {
-      if (
-        instance.fieldAttribute &&
-        typeof this.conditions[instance.fieldAttribute] === "undefined"
-      ) {
+    setAllAttributeWatchers() {
+      if (!this.field.displayIf) {
+        return;
+      }
+
+      Nova.$on("field-value-changed", ({ attribute, value }) => {
         this.field.displayIf
-          .filter((field) =>
-            instance.fieldAttribute.match(`^${field.attribute}$`)
-          )
-          .forEach((field) => {
-            const keyToWatch = instance.selectedResourceId
-              ? "selectedResourceId"
-              : "value";
-
-            this.$set(
-              this.conditions,
-              instance.fieldAttribute,
-              instance[keyToWatch]
-            );
-
-            instance.$watch(keyToWatch, (keyToWatch) => {
-              this.$set(this.conditions, instance.fieldAttribute, keyToWatch);
-            });
+          .filter((field) => attribute.match(`^${field.attribute}$`))
+          .forEach(() => {
+            this.localConditions[attribute] = value;
           });
-      }
-
-      if (instance.$children) {
-        instance.$children.map((child) => this.setAllAttributeWatchers(child));
-      }
+      });
     },
 
     /**
@@ -268,7 +258,104 @@ export default {
 
     setConditions() {
       if (this.field.displayIf) {
-        this.setAllAttributeWatchers(this.$root);
+        this.setAllAttributeWatchers();
+      }
+    },
+
+    /**
+     * Handle scrolling to the card containing validation errors.
+     */
+    handleErrorScrolling() {
+      const cardIndex = this.findCardIndexWithError();
+
+      if (cardIndex !== -1 && this.field.children && this.field.children[cardIndex]) {
+        const wasAlreadyOpen = this.field.children[cardIndex].opened;
+        this.field.children[cardIndex].opened = true;
+
+        // Wait longer if card was closed to allow for animation
+        const waitTime = wasAlreadyOpen ? 100 : 350;
+
+        this.$nextTick(() => {
+          setTimeout(() => {
+            const cardRef = this.$refs[`card-${cardIndex}`];
+            const cardElement = Array.isArray(cardRef) ? cardRef[0] : cardRef;
+
+            let targetElement = null;
+            if (cardElement && cardElement.$el) {
+              targetElement = cardElement.$el;
+            } else if (cardElement) {
+              targetElement = cardElement;
+            }
+
+            if (targetElement) {
+              const errorField = targetElement.querySelector('.form-control-bordered-error') ||
+                                 targetElement.querySelector('.help-text-error');
+
+              const scrollTarget = errorField ? errorField.closest('.space-y-1, .space-y-2') || errorField : targetElement;
+
+              const rect = scrollTarget.getBoundingClientRect();
+              const absoluteTop = rect.top + window.pageYOffset;
+
+              const offset = 150;
+              window.scrollTo({
+                top: absoluteTop - offset,
+                behavior: 'smooth'
+              });
+            }
+          }, waitTime);
+        });
+      }
+    },
+
+    /**
+     * Find the index of the card that contains a field with an error
+     */
+    findCardIndexWithError() {
+      if (!this.errors || !this.errors.errors || !this.field.children) {
+        return -1;
+      }
+      const errorKeys = Object.keys(this.errors.errors);
+
+      for (let i = 0; i < this.field.children.length; i++) {
+        const hasError = errorKeys.some(key => {
+          const matchesBracket = key.startsWith(`${this.field.attribute}[${i}]`);
+          const matchesDot = key.startsWith(`${this.field.attribute}.${i}.`);
+          return matchesBracket || matchesDot;
+        });
+        if (hasError) {
+          return i;
+        }
+      }
+      return -1;
+    },
+
+    /**
+     * Update validation keys to match Laravel's error format.
+     */
+    updateValidationKeys() {
+      if (this.field.children) {
+        this.field.children.forEach((child, childIndex) => {
+          child.fields.forEach((field) => {
+            // Store the original attribute on first access
+            if (!field.hasOwnProperty('_originalAttribute')) {
+              // Extract the base attribute name (remove any nested form prefix)
+              const attrMatch = field.attribute.match(/\[\d+\]\[([^\]]+)\]$/);
+              field._originalAttribute = attrMatch ? attrMatch[1] : field.attribute;
+            }
+
+            const fullKey = `${this.field.attribute}[${childIndex}][${field._originalAttribute}]`;
+
+            // Set validation key - this is what Nova's HandlesValidationErrors uses
+            field.validationKey = fullKey;
+
+            // Also set the attribute to the full key to ensure it matches error keys
+            // Store the original to preserve it
+            if (!field._storedAttribute) {
+              field._storedAttribute = field.attribute;
+            }
+            field.attribute = fullKey;
+          });
+        });
       }
     },
   },
@@ -276,6 +363,21 @@ export default {
   watch: {
     "field.children"() {
       this.setConditions();
+      this.updateValidationKeys();
+    },
+    errors: {
+      handler(newErrors) {
+        if (newErrors && Object.keys(newErrors.errors).length > 0) {
+          // Force update validation keys when errors are received
+          this.updateValidationKeys();
+
+          this.$nextTick(() => {
+            this.handleErrorScrolling();
+          });
+        }
+      },
+      deep: true,
+      immediate: true,
     },
   },
 
@@ -284,12 +386,14 @@ export default {
       this.setConditions();
     }
 
-    // Mutate the validation key to fix error not showing bug
-    this.field.children.forEach((child) => {
-      child.fields.forEach((field) => {
-        field.validationKey = field.attribute;
-      });
-    });
+    // Update validation keys to match Laravel's error format
+    this.updateValidationKeys();
+  },
+
+  beforeUnmount() {
+    if (this.field.displayIf) {
+      Nova.$off("field-value-changed");
+    }
   },
 };
 </script>
